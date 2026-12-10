@@ -1,15 +1,14 @@
-import express from 'express'
-import { MongoClient } from 'mongodb';
-import 'dotenv/config'
-import cors from "cors"
+import express from "express";
+import cors from "cors";
+import "dotenv/config";
+import { MongoClient } from "mongodb";
 
-
-const app = express()
+const app = express();
 const port = process.env.PORT || 8000;
 
-app.use(cors())
+app.use(cors());
 
-
+// mongodb connection
 const client = new MongoClient(process.env.MONGODB_URI);
 
 export async function connectToMongoDB() {
@@ -22,22 +21,32 @@ export async function connectToMongoDB() {
   }
 }
 
-const mongoClient = await connectToMongoDB();
-const db = mongoClient.db("gearshare")
+const connectedClient = await connectToMongoDB();
+const database = connectedClient.db(process.env.DB_NAME || "gearshare");
+const users = database.collection("user");
+const equipment = database.collection("equipment");
+const bookings = database.collection("bookings");
+const favorites = database.collection("favorites");
+const payments = database.collection("payments");
 
+// helper: _id ke id banai
+function serializeId(doc) {
+  const { _id, ...rest } = doc;
+  return { id: String(_id), ...rest };
+}
 
-
-// Basic API
+// basic apis
 app.get("/", (req, res) => {
-  res.send({
-    message: "Gearshare API is running.",
-    status: "ok",
-  });
+  res.send({ message: "Gearshare API is running.", status: "ok" });
 });
 
-// Start server
+app.get("/api/health", async (req, res) => {
+  await database.command({ ping: 1 });
+  res.send({ status: "ok", database: "connected", service: "gearshare-api" });
+});
+
 app.listen(port, () => {
   console.log(`Gearshare API is running on port ${port}`);
 });
 
-export default app;   
+export default app;
