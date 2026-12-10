@@ -2,8 +2,10 @@ import express from 'express'
 import { MongoClient } from 'mongodb';
 import 'dotenv/config'
 import cors from "cors"
+
+
 const app = express()
-const PORT = 8000;
+const port = process.env.PORT || 8000;
 
 app.use(cors())
 
@@ -23,10 +25,19 @@ export async function connectToMongoDB() {
 const mongoClient = await connectToMongoDB();
 const db = mongoClient.db("gearshare")
 
-app.get('/', (req, res) =>{
-res.send( {message: 'Server is running fine!'})
-})
 
-app.listen(PORT, () => {
-console.log(`Server is running at ${PORT}`)
-})    
+
+// Basic API
+app.get("/", (req, res) => {
+  res.send({
+    message: "Gearshare API is running.",
+    status: "ok",
+  });
+});
+
+// Start server
+app.listen(port, () => {
+  console.log(`Gearshare API is running on port ${port}`);
+});
+
+export default app;   
