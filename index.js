@@ -780,6 +780,194 @@ app.patch(
   },
 );
 
+// admin apis
+app.get("/api/admin/users", verifyToken, verifyAdmin, async (req, res) => {
+  // পরিবর্তন ৪: প্রজেকশনে id এর বদলে _id রাখা হয়েছে এবং রেসপন্সে String(user._id) ম্যাপ করা হয়েছে
+  const allUsers = await users
+    .find(
+      {},
+      {
+        projection: {
+          _id: 1,
+          name: 1,
+          email: 1,
+          image: 1,
+          role: 1,
+          createdAt: 1,
+          status: 1,
+        },
+      },
+    )
+    .sort({ createdAt: -1 })
+    .toArray();
+
+  res.send({
+    users: allUsers.map((user) => ({
+      id: String(user._id),
+      name: user.name,
+      email: user.email,
+      image: user.image || "",
+      role: user.role || "customer",
+      createdAt: user.createdAt,
+      status: user.status || "active",
+    })),
+  });
+});
+
+app.patch(
+  "/api/admin/users/:id/role",
+  verifyToken,
+  verifyAdmin,
+  async (req, res) => {
+    // পরিবর্তন ৫: req.params.id ভ্যালিড ObjectId কি না চেক করে _id দিয়ে আপডেট করা হয়েছে
+    if (!ObjectId.isValid(req.params.id)) {
+      res.status(400).send({ message: "Invalid user id." });
+      return;
+    }
+
+    const { role } = req.body;
+
+    if (!["customer", "owner", "admin"].includes(role)) {
+      res.status(400).send({ message: "Choose a valid role." });
+      return;
+    }
+    if (req.params.id === req.user.id && role !== "admin") {
+      res
+        .status(400)
+        .send({ message: "You cannot remove your own admin access." });
+      return;
+    }
+
+    const result = await users.updateOne(
+      { _id: new ObjectId(req.params.id) },
+      { $set: { role, updatedAt: new Date() } },
+    );
+    if (result.matchedCount === 0) {
+      res.status(404).send({ message: "User not found." });
+      return;
+    }
+
+    res.send({ message: `User role updated to ${role}.` });
+  },
+);
+
+app.patch(
+  "/api/admin/users/:id/status",
+  verifyToken,
+  verifyAdmin,
+  async (req, res) => {
+    // পরিবর্তন ৬: req.params.id ভ্যালিড ObjectId কি না চেক করে _id দিয়ে আপডেট করা হয়েছে
+    if (!ObjectId.isValid(req.params.id)) {
+      res.status(400).send({ message: "Invalid user id." });
+      return;
+    }
+
+    const { status } = req.body;
+
+    if (!["active", "suspended"].includes(status)) {
+      res.status(400).send({ message: "Invalid user status." });
+      return;
+    }
+    if (req.params.id === req.user.id && status === "suspended") {
+      res.status(400).send({ message: "You cannot suspend your own account." });
+      return;
+    }
+
+    const result = await users.updateOne(
+      { _id: new ObjectId(req.params.id) },
+      { $set: { status, updatedAt: new Date() } },
+    );
+    if (result.matchedCount === 0) {
+      res.status(404).send({ message: "User not found." });
+      return;
+    }
+
+    res.send({
+      message:
+        status === "active"
+          ? "User account restored."
+          : "User account suspended.",
+    });
+  },
+);
+
+app.get("/api/admin/equipment", verifyToken, verifyAdmin, async (req, res) => {
+  const items = await equipment.find({}).sort({ createdAt: -1 }).toArray();
+  res.send({ items: items.map(serializeId) });
+});
+
+app.patch(
+  "/api/admin/equipment/:id/status",
+  verifyToken,
+  verifyAdmin,
+  async (req, res) => {
+    if (!ObjectId.isValid(req.params.id)) {
+      res.status(400).send({ message: "Invalid equipment id." });
+      return;
+    }
+
+    const { status } = req.body;
+    if (!["pending", "approved", "rejected"].includes(status)) {
+      res.status(400).send({ message: "Invalid equipment status." });
+      return;
+    }
+
+    const result = await equipment.updateOne(
+      { _id: new ObjectId(req.params.id) },
+      { $set: { status, updatedAt: new Date() } },
+    );
+    if (result.matchedCount === 0) {
+      res.status(404).send({ message: "Equipment not found." });
+      return;
+    }
+
+    res.send({ message: `Equipment ${status}.` });
+  },
+);
+
+app.get("/api/admin/rentals", verifyToken, verifyAdmin, async (req, res) => {
+  const allBookings = await bookings.find({}).sort({ createdAt: -1 }).toArray();
+  res.send({ bookings: allBookings.map(serializeId) });
+});
+
+app.patch(
+  "/api/admin/rentals/:id/status",
+  verifyToken,
+  verifyAdmin,
+  async (req, res) => {
+    if (!ObjectId.isValid(req.params.id)) {
+      res.status(400).send({ message: "Invalid booking id." });
+      return;
+    }
+
+    const { status } = req.body;
+    if (
+      ![
+        "pending",
+        "confirmed",
+        "active",
+        "completed",
+        "cancelled",
+        "rejected",
+      ].includes(status)
+    ) {
+      res.status(400).send({ message: "Invalid booking status." });
+      return;
+    }
+
+    const result = await bookings.updateOne(
+      { _id: new ObjectId(req.params.id) },
+      { $set: { bookingStatus: status, updatedAt: new Date() } },
+    );
+    if (result.matchedCount === 0) {
+      res.status(404).send({ message: "Rental booking not found." });
+      return;
+    }
+
+    res.send({ message: `Rental status updated to ${status}.` });
+  },
+);
+
 // profile apis
 app.get("/api/profile", verifyToken, async (req, res) => {
   // পরিবর্তন ৭: req.user.id ভ্যালিড ObjectId কি না দেখে _id দিয়ে প্রোফাইল আনা হয়েছে
