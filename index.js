@@ -1163,6 +1163,20 @@ app.patch("/api/profile", verifyToken, async (req, res) => {
   res.send({ message: "Profile updated successfully." });
 });
 
+// payment placeholder
+app.post(
+  "/api/payments/checkout",
+  verifyToken,
+  verifyCustomer,
+  async (req, res) => {
+    res.status(501).send({
+      code: "PAYMENT_NOT_CONFIGURED",
+      message:
+        "Stripe checkout is intentionally disabled. Integrate the checkout session here later.",
+    });
+  },
+);
+
 app.listen(port, () => {
   console.log(`Gearshare API is running on port ${port}`);
 });
