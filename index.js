@@ -248,6 +248,7 @@ app.get("/api/equipment", async (req, res) => {
     },
   });
 });
+
 app.get("/api/equipment/:id", verifyToken, async (req, res) => {
   if (!ObjectId.isValid(req.params.id)) {
     res.status(400).send({ message: "Invalid equipment id." });
@@ -524,6 +525,262 @@ app.delete(
       equipmentId: req.params.equipmentId,
     });
     res.send({ message: "Removed from favorites." });
+  },
+);
+
+app.get(
+  "/api/customer/rentals",
+  verifyToken,
+  verifyCustomer,
+  async (req, res) => {
+    const customerBookings = await bookings
+      .find({ customerId: req.user.id })
+      .sort({ createdAt: -1 })
+      .toArray();
+    res.send({ bookings: customerBookings.map(serializeId) });
+  },
+);
+
+app.get(
+  "/api/customer/rentals/:id",
+  verifyToken,
+  verifyCustomer,
+  async (req, res) => {
+    if (!ObjectId.isValid(req.params.id)) {
+      res.status(400).send({ message: "Invalid booking id." });
+      return;
+    }
+
+    const booking = await bookings.findOne({
+      _id: new ObjectId(req.params.id),
+      customerId: req.user.id,
+    });
+    if (!booking) {
+      res.status(404).send({ message: "Rental request not found." });
+      return;
+    }
+
+    res.send({ booking: serializeId(booking) });
+  },
+);
+
+app.post(
+  "/api/customer/rentals",
+  verifyToken,
+  verifyCustomer,
+  async (req, res) => {
+    const {
+      equipmentId,
+      startDate,
+      endDate,
+      quantity,
+      contactNumber,
+      deliveryAddress,
+      notes,
+    } = req.body;
+
+    if (!ObjectId.isValid(equipmentId)) {
+      res.status(400).send({ message: "Choose a valid equipment item." });
+      return;
+    }
+    if (!startDate || !endDate || !contactNumber || !deliveryAddress) {
+      res
+        .status(400)
+        .send({ message: "Please complete all required rental fields." });
+      return;
+    }
+
+    const start = new Date(startDate);
+    const end = new Date(endDate);
+    const qty = Number(quantity);
+
+    if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) {
+      res.status(400).send({ message: "Choose a valid rental date range." });
+      return;
+    }
+    if (!Number.isInteger(qty) || qty < 1) {
+      res
+        .status(400)
+        .send({ message: "Required quantity must be at least one." });
+      return;
+    }
+
+    const item = await equipment.findOne({
+      _id: new ObjectId(equipmentId),
+      status: "approved",
+    });
+    if (!item) {
+      res
+        .status(404)
+        .send({ message: "This equipment is not available for booking." });
+      return;
+    }
+
+    const overlapping = await bookings
+      .aggregate([
+        {
+          $match: {
+            equipmentId,
+            bookingStatus: { $in: ["pending", "confirmed", "active"] },
+            startDate: { $lte: end },
+            endDate: { $gte: start },
+          },
+        },
+        { $group: { _id: null, reserved: { $sum: "$quantity" } } },
+      ])
+      .toArray();
+
+    const reserved = Number(overlapping[0]?.reserved || 0);
+    const available = Math.max(0, Number(item.quantity || 0) - reserved);
+    if (qty > available) {
+      res
+        .status(409)
+        .send({
+          message: `Only ${available} unit(s) are available for those dates.`,
+        });
+      return;
+    }
+
+    const days = Math.max(
+      1,
+      Math.floor((end.getTime() - start.getTime()) / 86400000) + 1,
+    );
+    const rentalPeriods =
+      item.rentalType === "weekly"
+        ? Math.ceil(days / 7)
+        : item.rentalType === "monthly"
+          ? Math.ceil(days / 30)
+          : days;
+    const totalAmount = Number(item.price) * rentalPeriods * qty;
+
+    const now = new Date();
+    const booking = {
+      customerId: req.user.id,
+      customer: {
+        name: req.user.name,
+        email: req.user.email,
+        image: req.user.image || "",
+      },
+      ownerId: item.ownerId,
+      owner: item.owner,
+      equipmentId,
+      equipmentName: item.name,
+      equipmentImage: item.image,
+      category: item.category,
+      rentalType: item.rentalType,
+      startDate: start,
+      endDate: end,
+      quantity: qty,
+      contactNumber,
+      deliveryAddress,
+      notes: notes || "",
+      days,
+      rentalPeriods,
+      totalAmount,
+      paymentStatus: "not_configured",
+      bookingStatus: "pending",
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const inserted = await bookings.insertOne(booking);
+
+    await payments.insertOne({
+      bookingId: String(inserted.insertedId),
+      customerId: req.user.id,
+      ownerId: item.ownerId,
+      amount: totalAmount,
+      currency: "BDT",
+      gateway: "placeholder",
+      status: "not_configured",
+      transactionId: null,
+      createdAt: now,
+    });
+
+    res.send({
+      message: "Rental request saved. Online payment is not enabled yet.",
+      booking: { id: String(inserted.insertedId), ...booking },
+      payment: {
+        status: "not_configured",
+        message:
+          "Payment gateway placeholder — Stripe can be integrated here later.",
+      },
+    });
+  },
+);
+
+app.patch(
+  "/api/customer/rentals/:id/cancel",
+  verifyToken,
+  verifyCustomer,
+  async (req, res) => {
+    if (!ObjectId.isValid(req.params.id)) {
+      res.status(400).send({ message: "Invalid booking id." });
+      return;
+    }
+
+    const result = await bookings.updateOne(
+      {
+        _id: new ObjectId(req.params.id),
+        customerId: req.user.id,
+        bookingStatus: "pending",
+      },
+      { $set: { bookingStatus: "cancelled", updatedAt: new Date() } },
+    );
+
+    if (result.matchedCount === 0) {
+      res.status(404).send({ message: "Pending rental request not found." });
+      return;
+    }
+
+    res.send({ message: "Rental request cancelled." });
+  },
+);
+
+// owner apis
+app.get("/api/owner/equipment", verifyToken, verifyOwner, async (req, res) => {
+  const items = await equipment
+    .find({ ownerId: req.user.id })
+    .sort({ createdAt: -1 })
+    .toArray();
+  res.send({ items: items.map(serializeId) });
+});
+
+app.get("/api/owner/rentals", verifyToken, verifyOwner, async (req, res) => {
+  const ownerBookings = await bookings
+    .find({ ownerId: req.user.id })
+    .sort({ createdAt: -1 })
+    .toArray();
+  res.send({ bookings: ownerBookings.map(serializeId) });
+});
+
+app.patch(
+  "/api/owner/rentals/:id/status",
+  verifyToken,
+  verifyOwner,
+  async (req, res) => {
+    if (!ObjectId.isValid(req.params.id)) {
+      res.status(400).send({ message: "Invalid booking id." });
+      return;
+    }
+
+    const { status } = req.body;
+    if (!["confirmed", "rejected", "active", "completed"].includes(status)) {
+      res.status(400).send({ message: "Invalid rental status." });
+      return;
+    }
+
+    const result = await bookings.updateOne(
+      { _id: new ObjectId(req.params.id), ownerId: req.user.id },
+      { $set: { bookingStatus: status, updatedAt: new Date() } },
+    );
+
+    if (result.matchedCount === 0) {
+      res.status(404).send({ message: "Rental request not found." });
+      return;
+    }
+
+    res.send({ message: `Rental request ${status}.` });
   },
 );
 
