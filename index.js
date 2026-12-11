@@ -149,6 +149,34 @@ app.get("/api/health", async (req, res) => {
   await database.command({ ping: 1 });
   res.send({ status: "ok", database: "connected", service: "gearshare-api" });
 });
+
+// equipment related apis
+const allowedCategories = [
+  "Construction Equipment",
+  "Photography Equipment",
+  "Vehicles & Transportation",
+  "Agriculture Equipment",
+  "Electronics",
+  "Event Equipment",
+];
+
+app.get("/api/equipment/featured", async (req, res) => {
+  const limit = Math.min(Number(req.query.limit) || 6, 6);
+  const items = await equipment
+    .find({ status: "approved" })
+    .sort({ createdAt: -1 })
+    .limit(limit)
+    .toArray();
+  res.send({ items: items.map(serializeId) });
+});
+
+app.get("/api/equipment", async (req, res) => {
+  const items = await equipment
+    .find({ status: "approved" })
+    .sort({ createdAt: -1 })
+    .toArray();
+  res.send({ items: items.map(serializeId) });
+});
 app.listen(port, () => {
   console.log(`Gearshare API is running on port ${port}`);
 });
