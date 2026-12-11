@@ -968,6 +968,121 @@ app.patch(
   },
 );
 
+// analytics apis
+app.get("/api/analytics/owner", verifyToken, verifyOwner, async (req, res) => {
+  const ownerId = req.user.id;
+  const currentYear = new Date().getFullYear();
+  const yearStart = new Date(currentYear, 0, 1);
+
+  const equipmentCount = await equipment.countDocuments({ ownerId });
+  const completedRentals = await bookings.countDocuments({
+    ownerId,
+    bookingStatus: "completed",
+  });
+
+  const earningResult = await payments
+    .aggregate([
+      { $match: { ownerId, status: "paid" } },
+      { $group: { _id: null, total: { $sum: "$amount" } } },
+    ])
+    .toArray();
+
+  const monthly = await payments
+    .aggregate([
+      { $match: { ownerId, status: "paid", createdAt: { $gte: yearStart } } },
+      {
+        $group: {
+          _id: { month: { $month: "$createdAt" } },
+          earnings: { $sum: "$amount" },
+        },
+      },
+      { $sort: { "_id.month": 1 } },
+    ])
+    .toArray();
+
+  const monthMap = {};
+  for (const m of monthly) monthMap[Number(m._id.month)] = Number(m.earnings);
+
+  const monthlyEarnings = [];
+  for (let i = 0; i < 12; i++) {
+    monthlyEarnings.push({
+      month: new Date(currentYear, i, 1).toLocaleString("en", {
+        month: "short",
+      }),
+      earnings: monthMap[i + 1] || 0,
+    });
+  }
+
+  res.send({
+    analytics: {
+      equipmentCount,
+      completedRentals,
+      totalEarnings: Number(earningResult[0]?.total || 0),
+      monthlyEarnings,
+    },
+  });
+});
+
+app.get("/api/analytics/admin", verifyToken, verifyAdmin, async (req, res) => {
+  const currentYear = new Date().getFullYear();
+  const yearStart = new Date(currentYear, 0, 1);
+
+  const totalUsers = await users.countDocuments({});
+  const totalEquipment = await equipment.countDocuments({});
+  const totalBookings = await bookings.countDocuments({});
+  const pendingApprovals = await equipment.countDocuments({
+    status: "pending",
+  });
+  const completedRentals = await bookings.countDocuments({
+    bookingStatus: "completed",
+  });
+
+  const revenue = await payments
+    .aggregate([
+      { $match: { status: "paid" } },
+      { $group: { _id: null, total: { $sum: "$amount" } } },
+    ])
+    .toArray();
+
+  const monthly = await bookings
+    .aggregate([
+      { $match: { createdAt: { $gte: yearStart } } },
+      {
+        $group: {
+          _id: { month: { $month: "$createdAt" } },
+          bookings: { $sum: 1 },
+        },
+      },
+      { $sort: { "_id.month": 1 } },
+    ])
+    .toArray();
+
+  const monthMap = {};
+  for (const m of monthly) monthMap[Number(m._id.month)] = Number(m.bookings);
+
+  const monthlyBookings = [];
+  for (let i = 0; i < 12; i++) {
+    monthlyBookings.push({
+      month: new Date(currentYear, i, 1).toLocaleString("en", {
+        month: "short",
+      }),
+      bookings: monthMap[i + 1] || 0,
+    });
+  }
+
+  res.send({
+    analytics: {
+      totalUsers,
+      totalEquipment,
+      totalBookings,
+      pendingApprovals,
+      completedRentals,
+      totalRevenue: Number(revenue[0]?.total || 0),
+      monthlyBookings,
+    },
+  });
+});
+
 // profile apis
 app.get("/api/profile", verifyToken, async (req, res) => {
   // পরিবর্তন ৭: req.user.id ভ্যালিড ObjectId কি না দেখে _id দিয়ে প্রোফাইল আনা হয়েছে
