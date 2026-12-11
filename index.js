@@ -248,6 +248,205 @@ app.get("/api/equipment", async (req, res) => {
     },
   });
 });
+app.get("/api/equipment/:id", verifyToken, async (req, res) => {
+  if (!ObjectId.isValid(req.params.id)) {
+    res.status(400).send({ message: "Invalid equipment id." });
+    return;
+  }
+
+  const item = await equipment.findOne({ _id: new ObjectId(req.params.id) });
+  if (!item) {
+    res.status(404).send({ message: "Equipment not found." });
+    return;
+  }
+
+  if (
+    item.status !== "approved" &&
+    item.ownerId !== req.user.id &&
+    req.user.role !== "admin"
+  ) {
+    res.status(404).send({ message: "Equipment not found." });
+    return;
+  }
+
+  // পরিবর্তন ৩: owner এর তথ্য আনতে id এর বদলে ভ্যালিড ObjectId দিয়ে _id কুয়েরি করা হয়েছে
+  const owner = ObjectId.isValid(item.ownerId)
+    ? await users.findOne(
+        { _id: new ObjectId(item.ownerId) },
+        { projection: { name: 1, email: 1, image: 1 } },
+      )
+    : null;
+
+  res.send({
+    item: {
+      ...serializeId(item),
+      owner: owner
+        ? { name: owner.name, email: owner.email, image: owner.image }
+        : item.owner,
+    },
+  });
+});
+
+app.post("/api/equipment", verifyToken, verifyOwner, async (req, res) => {
+  const {
+    name,
+    description,
+    category,
+    location,
+    price,
+    rentalType,
+    quantity,
+    condition,
+    brand,
+    model,
+    image,
+    terms,
+  } = req.body;
+
+  if (!name || !description || !category || !location || !image) {
+    res
+      .status(400)
+      .send({ message: "Please complete all required equipment fields." });
+    return;
+  }
+  if (!allowedCategories.includes(category)) {
+    res.status(400).send({ message: "Choose a valid equipment category." });
+    return;
+  }
+  if (!/^https?:\/\//i.test(image)) {
+    res
+      .status(400)
+      .send({ message: "Equipment image must be a valid http(s) URL." });
+    return;
+  }
+  if (!Number.isFinite(Number(price)) || Number(price) <= 0) {
+    res.status(400).send({ message: "Enter a valid rental price." });
+    return;
+  }
+  if (!Number.isInteger(Number(quantity)) || Number(quantity) < 1) {
+    res.status(400).send({ message: "Enter a valid available quantity." });
+    return;
+  }
+  if (!["daily", "weekly", "monthly"].includes(rentalType)) {
+    res
+      .status(400)
+      .send({ message: "Rental type must be daily, weekly or monthly." });
+    return;
+  }
+
+  const now = new Date();
+  const newEquipment = {
+    name,
+    description,
+    category,
+    location,
+    price: Number(price),
+    rentalType,
+    quantity: Number(quantity),
+    condition: condition || "",
+    brand: brand || "",
+    model: model || "",
+    image,
+    terms: terms || "",
+    ownerId: req.user.id,
+    owner: {
+      name: req.user.name,
+      email: req.user.email,
+      image: req.user.image || "",
+    },
+    status: "pending",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const result = await equipment.insertOne(newEquipment);
+  res.send({
+    message: "Equipment submitted for review.",
+    item: { id: String(result.insertedId), ...newEquipment },
+  });
+});
+
+app.patch(
+  "/api/equipment/:id",
+  verifyToken,
+  verifyOwnerOrAdmin,
+  async (req, res) => {
+    if (!ObjectId.isValid(req.params.id)) {
+      res.status(400).send({ message: "Invalid equipment id." });
+      return;
+    }
+
+    const existing = await equipment.findOne({
+      _id: new ObjectId(req.params.id),
+    });
+    if (!existing) {
+      res.status(404).send({ message: "Equipment not found." });
+      return;
+    }
+
+    if (req.user.role === "owner" && existing.ownerId !== req.user.id) {
+      res
+        .status(403)
+        .send({ message: "You can only update your own equipment." });
+      return;
+    }
+
+    const updates = { ...req.body, updatedAt: new Date() };
+
+    await equipment.updateOne({ _id: existing._id }, { $set: updates });
+
+    res.send({
+      message: "Equipment updated successfully.",
+      item: { ...serializeId(existing), ...updates },
+    });
+  },
+);
+
+app.delete(
+  "/api/equipment/:id",
+  verifyToken,
+  verifyOwnerOrAdmin,
+  async (req, res) => {
+    if (!ObjectId.isValid(req.params.id)) {
+      res.status(400).send({ message: "Invalid equipment id." });
+      return;
+    }
+
+    const existing = await equipment.findOne({
+      _id: new ObjectId(req.params.id),
+    });
+    if (!existing) {
+      res.status(404).send({ message: "Equipment not found." });
+      return;
+    }
+
+    if (req.user.role === "owner" && existing.ownerId !== req.user.id) {
+      res
+        .status(403)
+        .send({ message: "You can only delete your own equipment." });
+      return;
+    }
+
+    const activeBookings = await bookings.countDocuments({
+      equipmentId: req.params.id,
+      bookingStatus: { $in: ["pending", "confirmed", "active"] },
+    });
+
+    if (activeBookings > 0) {
+      res.status(409).send({
+        message:
+          "This equipment has active rental requests and cannot be deleted yet.",
+      });
+      return;
+    }
+
+    await equipment.deleteOne({ _id: existing._id });
+    await favorites.deleteMany({ equipmentId: req.params.id });
+
+    res.send({ message: "Equipment deleted successfully." });
+  },
+);
+
 app.listen(port, () => {
   console.log(`Gearshare API is running on port ${port}`);
 });
