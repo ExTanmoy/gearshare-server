@@ -433,10 +433,12 @@ app.delete(
     });
 
     if (activeBookings > 0) {
-      res.status(409).send({
-        message:
-          "This equipment has active rental requests and cannot be deleted yet.",
-      });
+      res
+        .status(409)
+        .send({
+          message:
+            "This equipment has active rental requests and cannot be deleted yet.",
+        });
       return;
     }
 
@@ -444,6 +446,84 @@ app.delete(
     await favorites.deleteMany({ equipmentId: req.params.id });
 
     res.send({ message: "Equipment deleted successfully." });
+  },
+);
+
+// customer apis (favorites + rentals)
+app.get(
+  "/api/customer/favorites",
+  verifyToken,
+  verifyCustomer,
+  async (req, res) => {
+    const customerFavorites = await favorites
+      .find({ userId: req.user.id })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    const items = [];
+    for (const favorite of customerFavorites) {
+      if (!ObjectId.isValid(favorite.equipmentId)) continue;
+      const item = await equipment.findOne({
+        _id: new ObjectId(favorite.equipmentId),
+      });
+      if (item) {
+        items.push({
+          id: String(favorite._id),
+          createdAt: favorite.createdAt,
+          equipment: serializeId(item),
+        });
+      }
+    }
+
+    res.send({ items });
+  },
+);
+
+app.post(
+  "/api/customer/favorites/:equipmentId",
+  verifyToken,
+  verifyCustomer,
+  async (req, res) => {
+    if (!ObjectId.isValid(req.params.equipmentId)) {
+      res.status(400).send({ message: "Invalid equipment id." });
+      return;
+    }
+
+    const item = await equipment.findOne({
+      _id: new ObjectId(req.params.equipmentId),
+      status: "approved",
+    });
+    if (!item) {
+      res.status(404).send({ message: "Approved equipment not found." });
+      return;
+    }
+
+    await favorites.updateOne(
+      { userId: req.user.id, equipmentId: req.params.equipmentId },
+      {
+        $setOnInsert: {
+          userId: req.user.id,
+          equipmentId: req.params.equipmentId,
+          createdAt: new Date(),
+        },
+      },
+      { upsert: true },
+    );
+
+    res.send({ message: "Added to your favorites." });
+  },
+);
+
+app.delete(
+  "/api/customer/favorites/:equipmentId",
+  verifyToken,
+  verifyCustomer,
+  async (req, res) => {
+    await favorites.deleteOne({
+      userId: req.user.id,
+      equipmentId: req.params.equipmentId,
+    });
+    res.send({ message: "Removed from favorites." });
   },
 );
 
