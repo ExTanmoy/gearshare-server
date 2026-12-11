@@ -434,12 +434,10 @@ app.delete(
     });
 
     if (activeBookings > 0) {
-      res
-        .status(409)
-        .send({
-          message:
-            "This equipment has active rental requests and cannot be deleted yet.",
-        });
+      res.status(409).send({
+        message:
+          "This equipment has active rental requests and cannot be deleted yet.",
+      });
       return;
     }
 
@@ -633,11 +631,9 @@ app.post(
     const reserved = Number(overlapping[0]?.reserved || 0);
     const available = Math.max(0, Number(item.quantity || 0) - reserved);
     if (qty > available) {
-      res
-        .status(409)
-        .send({
-          message: `Only ${available} unit(s) are available for those dates.`,
-        });
+      res.status(409).send({
+        message: `Only ${available} unit(s) are available for those dates.`,
+      });
       return;
     }
 
@@ -783,6 +779,86 @@ app.patch(
     res.send({ message: `Rental request ${status}.` });
   },
 );
+
+// profile apis
+app.get("/api/profile", verifyToken, async (req, res) => {
+  // পরিবর্তন ৭: req.user.id ভ্যালিড ObjectId কি না দেখে _id দিয়ে প্রোফাইল আনা হয়েছে
+  if (!ObjectId.isValid(req.user.id)) {
+    res.status(400).send({ message: "Invalid user id." });
+    return;
+  }
+
+  const user = await users.findOne(
+    { _id: new ObjectId(req.user.id) },
+    {
+      projection: {
+        _id: 1,
+        name: 1,
+        email: 1,
+        image: 1,
+        role: 1,
+        phone: 1,
+        address: 1,
+        createdAt: 1,
+        status: 1,
+      },
+    },
+  );
+
+  if (!user) {
+    res.status(404).send({ message: "Profile not found." });
+    return;
+  }
+
+  res.send({
+    profile: {
+      id: String(user._id),
+      name: user.name,
+      email: user.email,
+      image: user.image || "",
+      role: user.role || "customer",
+      phone: user.phone || "",
+      address: user.address || "",
+      createdAt: user.createdAt,
+    },
+  });
+});
+
+app.patch("/api/profile", verifyToken, async (req, res) => {
+  const { name, image, phone, address } = req.body;
+
+  if (!name) {
+    res.status(400).send({ message: "Your name is required." });
+    return;
+  }
+  if (image && !/^https?:\/\//i.test(image)) {
+    res
+      .status(400)
+      .send({ message: "Profile image must be a valid http(s) URL." });
+    return;
+  }
+
+  // পরিবর্তন ৮: প্রোফাইল আপডেটে id এর বদলে _id: new ObjectId(req.user.id) ব্যবহার করা হয়েছে
+  if (!ObjectId.isValid(req.user.id)) {
+    res.status(400).send({ message: "Invalid user id." });
+    return;
+  }
+
+  await users.updateOne(
+    { _id: new ObjectId(req.user.id) },
+    {
+      $set: {
+        name,
+        image: image || "",
+        phone: phone || "",
+        address: address || "",
+        updatedAt: new Date(),
+      },
+    },
+  );
+
+  res.send({ message: "Profile updated successfully." });
+});
 
 app.listen(port, () => {
   console.log(`Gearshare API is running on port ${port}`);
