@@ -108,6 +108,38 @@ const verifyToken = async (req, res, next) => {
   next();
 };
 
+const verifyCustomer = (req, res, next) => {
+  if (req.user.role !== "customer") {
+    res.status(403).send({ message: "Forbidden" });
+    return;
+  }
+  next();
+};
+
+const verifyOwner = (req, res, next) => {
+  if (req.user.role !== "owner") {
+    res.status(403).send({ message: "Forbidden" });
+    return;
+  }
+  next();
+};
+
+const verifyAdmin = (req, res, next) => {
+  if (req.user.role !== "admin") {
+    res.status(403).send({ message: "Forbidden" });
+    return;
+  }
+  next();
+};
+
+const verifyOwnerOrAdmin = (req, res, next) => {
+  if (req.user.role === "owner" || req.user.role === "admin") {
+    next();
+    return;
+  }
+  res.status(403).send({ message: "Forbidden" });
+};
+
 // basic apis
 app.get("/", (req, res) => {
   res.send({ message: "Gearshare API is running.", status: "ok" });
