@@ -171,11 +171,82 @@ app.get("/api/equipment/featured", async (req, res) => {
 });
 
 app.get("/api/equipment", async (req, res) => {
-  const items = await equipment
-    .find({ status: "approved" })
-    .sort({ createdAt: -1 })
+  const page = Number(req.query.page) || 1;
+  const limit = Math.min(Number(req.query.limit) || 9, 30);
+
+  const query = { status: "approved" };
+
+  if (req.query.search) {
+    const regex = { $regex: req.query.search, $options: "i" };
+    query.$or = [{ name: regex }, { location: regex }, { category: regex }];
+  }
+  if (req.query.category && req.query.category !== "all") {
+    query.category = req.query.category;
+  }
+  if (req.query.rentalType && req.query.rentalType !== "all") {
+    query.rentalType = req.query.rentalType;
+  }
+  if (req.query.minPrice || req.query.maxPrice) {
+    query.price = {};
+    if (req.query.minPrice) query.price.$gte = Number(req.query.minPrice);
+    if (req.query.maxPrice) query.price.$lte = Number(req.query.maxPrice);
+  }
+
+  let sortRule = { createdAt: -1 };
+  if (req.query.sort === "price-asc") sortRule = { price: 1 };
+  else if (req.query.sort === "price-desc") sortRule = { price: -1 };
+
+  const items = await equipment.find(query).sort(sortRule).toArray();
+
+  // reserved quantity ber kori
+  const equipmentIds = items.map((item) => String(item._id));
+  const activeBookings = await bookings
+    .aggregate([
+      {
+        $match: {
+          equipmentId: { $in: equipmentIds },
+          bookingStatus: { $in: ["pending", "confirmed", "active"] },
+          startDate: { $lte: new Date() },
+          endDate: { $gte: new Date() },
+        },
+      },
+      { $group: { _id: "$equipmentId", reserved: { $sum: "$quantity" } } },
+    ])
     .toArray();
-  res.send({ items: items.map(serializeId) });
+
+  const reservedMap = {};
+  for (const b of activeBookings) {
+    reservedMap[String(b._id)] = Number(b.reserved);
+  }
+
+  let mappedItems = items.map((item) => {
+    const availableQuantity = Math.max(
+      0,
+      Number(item.quantity || 0) - (reservedMap[String(item._id)] || 0),
+    );
+    return {
+      ...serializeId(item),
+      availableQuantity,
+      isAvailable: availableQuantity > 0,
+    };
+  });
+
+  if (req.query.available === "true") {
+    mappedItems = mappedItems.filter((i) => i.isAvailable);
+  }
+
+  const total = mappedItems.length;
+  const pagedItems = mappedItems.slice((page - 1) * limit, page * limit);
+
+  res.send({
+    items: pagedItems,
+    pagination: {
+      page,
+      limit,
+      total,
+      pages: Math.max(1, Math.ceil(total / limit)),
+    },
+  });
 });
 app.listen(port, () => {
   console.log(`Gearshare API is running on port ${port}`);
