@@ -1173,17 +1173,72 @@ app.patch("/api/profile", verifyToken, async (req, res) => {
   res.send({ message: "Profile updated successfully." });
 });
 
-// payment placeholder
+// payment Integration
 app.post(
-  "/api/payments/checkout",
+  "/api/payments/confirm",
   verifyToken,
   verifyCustomer,
   async (req, res) => {
-    res.status(501).send({
-      code: "PAYMENT_NOT_CONFIGURED",
-      message:
-        "Stripe checkout is intentionally disabled. Integrate the checkout session here later.",
-    });
+    try {
+      const { bookingId, sessionId } = req.body;
+
+      if (!ObjectId.isValid(bookingId) || !sessionId) {
+        res.status(400).send({ message: "Invalid bookingId or sessionId." });
+        return;
+      }
+
+      const booking = await bookings.findOne({
+        _id: new ObjectId(bookingId),
+        customerId: req.user.id,
+      });
+
+      if (!booking) {
+        res.status(404).send({ message: "Booking not found." });
+        return;
+      }
+
+      const session = await stripe.checkout.sessions.retrieve(sessionId);
+
+      if (
+        session.payment_status !== "paid" ||
+        session.metadata?.bookingId !== bookingId
+      ) {
+        res.status(400).send({ message: "Payment is not completed yet." });
+        return;
+      }
+
+      const now = new Date();
+      const transactionId =
+        typeof session.payment_intent === "string"
+          ? session.payment_intent
+          : session.id;
+
+      await bookings.updateOne(
+        { _id: booking._id },
+        {
+          $set: {
+            paymentStatus: "paid",
+            updatedAt: now,
+          },
+        },
+      );
+
+      await payments.updateOne(
+        { bookingId },
+        {
+          $set: {
+            status: "paid",
+            gateway: "stripe",
+            transactionId,
+            paidAt: now,
+          },
+        },
+      );
+
+      res.send({ message: "Payment confirmed.", paymentStatus: "paid" });
+    } catch (err) {
+      res.status(500).send({ message: err.message || "Confirmation failed." });
+    }
   },
 );
 
