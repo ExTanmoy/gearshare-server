@@ -3,9 +3,19 @@ import cors from "cors";
 import "dotenv/config";
 import { MongoClient, ObjectId } from "mongodb";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import Stripe from "stripe";
 
 const app = express();
 const port = process.env.PORT || 8000;
+
+// Stripe instance
+const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
+
+if (!stripeSecretKey) {
+  throw new Error("STRIPE_SECRET_KEY is missing in server environment.");
+}
+
+const stripe = new Stripe(stripeSecretKey);
 
 // middleware
 app.use(express.json({ limit: "2mb" }));
