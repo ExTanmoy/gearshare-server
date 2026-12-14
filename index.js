@@ -683,7 +683,7 @@ app.post(
       days,
       rentalPeriods,
       totalAmount,
-      paymentStatus: "not_configured",
+      paymentStatus: "pending",
       bookingStatus: "pending",
       createdAt: now,
       updatedAt: now,
@@ -697,19 +697,17 @@ app.post(
       ownerId: item.ownerId,
       amount: totalAmount,
       currency: "BDT",
-      gateway: "placeholder",
-      status: "not_configured",
+      gateway: "stripe",
+      status: "pending",
       transactionId: null,
       createdAt: now,
     });
 
     res.send({
-      message: "Rental request saved. Online payment is not enabled yet.",
-      booking: { id: String(inserted.insertedId), ...booking },
-      payment: {
-        status: "not_configured",
-        message:
-          "Payment gateway placeholder — Stripe can be integrated here later.",
+      message: "Rental request created successfully.",
+      booking: {
+        id: String(inserted.insertedId),
+        ...booking,
       },
     });
   },
