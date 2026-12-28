@@ -6,6 +6,8 @@ import {
   getReviewsForListing,
   getReviewsForOwner,
   listAllReviews,
+  listMyReviews,
+  listRecentTestimonials,
 } from "./reviews.service.js";
 
 export const postReview = asyncHandler(async (req, res) => {
@@ -21,6 +23,16 @@ export const getListingReviews = asyncHandler(async (req, res) => {
 export const getOwnerReviews = asyncHandler(async (req, res) => {
   const data = await getReviewsForOwner(req.params.ownerId);
   sendSuccess(res, data);
+});
+
+export const getMyReviews = asyncHandler(async (req, res) => {
+  const reviews = await listMyReviews(req.user.id);
+  sendSuccess(res, { reviews });
+});
+
+export const getRecentTestimonials = asyncHandler(async (req, res) => {
+  const testimonials = await listRecentTestimonials(req.query.limit);
+  sendSuccess(res, { testimonials });
 });
 
 export const getAdminReviews = asyncHandler(async (_req, res) => {

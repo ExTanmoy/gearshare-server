@@ -1,4 +1,4 @@
-import { getCollections } from "../../config/db.js";
+import { getCollections, withTransaction } from "../../config/db.js";
 import { ApiError } from "../../middleware/error.middleware.js";
 import {
   ORDER_STATUSES,
@@ -7,6 +7,15 @@ import {
 } from "../../utils/constants.js";
 import { isValidObjectId, serializeId, toObjectId } from "../../utils/mongo.js";
 import { createNotification } from "../notifications/notifications.service.js";
+
+const ALLOWED_OWNER_TRANSITIONS = Object.freeze({
+  pending: ["confirmed", "cancelled"],
+  confirmed: ["shipped", "cancelled"],
+  shipped: ["delivered"],
+  delivered: [],
+  cancelled: [],
+  refunded: [],
+});
 
 async function hydrateOrders(docs) {
   if (!docs.length) return [];
@@ -110,21 +119,29 @@ export async function createOrder(buyer, payload) {
     updatedAt: now,
   };
 
-  const result = await orders.insertOne(orderDoc);
-  const orderId = String(result.insertedId);
+  const result = await withTransaction(async (session) => {
+    const opts = session ? { session } : {};
+    const inserted = await orders.insertOne(orderDoc, opts);
+    const orderId = String(inserted.insertedId);
 
-  // Create initial pending payment record (unique index on orderId prevents duplicates)
-  await payments.insertOne({
-    orderId,
-    customerId: buyer.id,
-    ownerId: listing.ownerId,
-    transactionId: null,
-    amount,
-    method: "stripe",
-    status: "pending",
-    gatewayResponse: null,
-    createdAt: now,
-    updatedAt: now,
+    // Create initial pending payment record (unique index on orderId prevents duplicates)
+    await payments.insertOne(
+      {
+        orderId,
+        customerId: buyer.id,
+        ownerId: listing.ownerId,
+        transactionId: null,
+        amount,
+        method: "stripe",
+        status: "pending",
+        gatewayResponse: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      opts,
+    );
+
+    return inserted;
   });
 
   await createNotification({
@@ -132,7 +149,7 @@ export async function createOrder(buyer, payload) {
     title: "New order received",
     message: `${buyer.name} placed an order for "${listing.title}".`,
     type: "info",
-    link: "/dashboard/owner/orders",
+    link: "/dashboard/owner/sales",
   });
 
   const [hydrated] = await hydrateOrders([{ _id: result.insertedId, ...orderDoc }]);
@@ -199,22 +216,22 @@ export async function cancelCustomerOrder(user, orderId) {
   if (order.customerId !== user.id) {
     throw new ApiError(403, "You can only cancel your own orders.");
   }
-  if (order.status !== "pending") {
-    throw new ApiError(409, "Only pending orders can be cancelled.");
-  }
 
   const updated = await orders.findOneAndUpdate(
-    { _id: order._id },
+    { _id: order._id, customerId: user.id, status: "pending" },
     { $set: { status: "cancelled", updatedAt: new Date() } },
     { returnDocument: "after" },
   );
+  if (!updated) {
+    throw new ApiError(409, "Only pending orders can be cancelled.");
+  }
 
   await createNotification({
     userId: order.ownerId,
     title: "Order cancelled",
     message: `An order for "${order.listingTitle}" was cancelled by the buyer.`,
     type: "warning",
-    link: "/dashboard/owner/orders",
+    link: "/dashboard/owner/sales",
   });
 
   const [hydrated] = await hydrateOrders([updated]);
@@ -231,22 +248,22 @@ export async function markOrderDeliveredByBuyer(user, orderId) {
   if (order.customerId !== user.id) {
     throw new ApiError(403, "You can only confirm delivery for your own order.");
   }
-  if (!["shipped", "confirmed"].includes(order.status)) {
-    throw new ApiError(409, "Order must be confirmed or shipped before marking delivered.");
-  }
 
   const updated = await orders.findOneAndUpdate(
-    { _id: order._id },
+    { _id: order._id, customerId: user.id, status: { $in: ["shipped", "confirmed"] } },
     { $set: { status: "delivered", deliveredAt: new Date(), updatedAt: new Date() } },
     { returnDocument: "after" },
   );
+  if (!updated) {
+    throw new ApiError(409, "Order must be confirmed or shipped before marking delivered.");
+  }
 
   await createNotification({
     userId: order.ownerId,
     title: "Order marked delivered",
     message: `The buyer confirmed delivery for "${order.listingTitle}".`,
     type: "success",
-    link: "/dashboard/owner/orders",
+    link: "/dashboard/owner/sales",
   });
 
   const [hydrated] = await hydrateOrders([updated]);
@@ -268,21 +285,34 @@ export async function updateOrderStatusByOwner(user, orderId, status) {
     throw new ApiError(403, "You can only update orders for your own listings.");
   }
 
-  const updates = { status, updatedAt: new Date() };
-  if (status === "delivered") updates.deliveredAt = new Date();
+  const allowedNext = ALLOWED_OWNER_TRANSITIONS[order.status] || [];
+  if (!allowedNext.includes(status)) {
+    throw new ApiError(
+      409,
+      `Cannot transition order from "${order.status}" to "${status}".`,
+    );
+  }
+
+  const now = new Date();
+  const updates = { status, updatedAt: now };
+  if (status === "shipped") updates.shippedAt = now;
+  if (status === "delivered") updates.deliveredAt = now;
 
   const updated = await orders.findOneAndUpdate(
-    { _id: order._id },
+    { _id: order._id, ownerId: user.id, status: order.status },
     { $set: updates },
     { returnDocument: "after" },
   );
+  if (!updated) {
+    throw new ApiError(409, "Order status was modified by another request. Please refresh.");
+  }
 
   await createNotification({
     userId: order.customerId,
     title: `Order ${status}`,
     message: `Your order for "${order.listingTitle}" is now ${status}.`,
     type: status === "cancelled" ? "warning" : "success",
-    link: "/dashboard/customer/orders",
+    link: `/dashboard/customer/orders/${orderId}`,
   });
 
   const [hydrated] = await hydrateOrders([updated]);
@@ -294,13 +324,15 @@ export async function updateOrderStatusByAdmin(orderId, { status, paymentStatus 
     throw new ApiError(400, "Invalid order id.");
   }
 
-  const updates = { updatedAt: new Date() };
+  const now = new Date();
+  const updates = { updatedAt: now };
   if (status !== undefined) {
     if (!ORDER_STATUSES.includes(status)) {
       throw new ApiError(400, "Invalid order status.");
     }
     updates.status = status;
-    if (status === "delivered") updates.deliveredAt = new Date();
+    if (status === "shipped") updates.shippedAt = now;
+    if (status === "delivered") updates.deliveredAt = now;
   }
   if (paymentStatus !== undefined) {
     if (!["unpaid", "paid", "failed", "refunded"].includes(paymentStatus)) {
@@ -310,26 +342,31 @@ export async function updateOrderStatusByAdmin(orderId, { status, paymentStatus 
   }
 
   const { orders, payments } = getCollections();
-  const updated = await orders.findOneAndUpdate(
-    { _id: toObjectId(orderId) },
-    { $set: updates },
-    { returnDocument: "after" },
-  );
-  if (!updated) throw new ApiError(404, "Order not found.");
-
-  if (status === "refunded" || paymentStatus === "refunded") {
-    await payments.updateOne(
-      { orderId },
-      { $set: { status: "refunded", updatedAt: new Date() } },
+  const updated = await withTransaction(async (session) => {
+    const opts = session ? { session } : {};
+    const doc = await orders.findOneAndUpdate(
+      { _id: toObjectId(orderId) },
+      { $set: updates },
+      { returnDocument: "after", ...opts },
     );
-  }
+    if (!doc) throw new ApiError(404, "Order not found.");
+
+    if (status === "refunded" || paymentStatus === "refunded") {
+      await payments.updateOne(
+        { orderId },
+        { $set: { status: "refunded", updatedAt: now } },
+        opts,
+      );
+    }
+    return doc;
+  });
 
   await createNotification({
     userId: updated.customerId,
     title: "Order status updated",
     message: `Your order for "${updated.listingTitle}" was updated to ${updated.status}.`,
     type: "info",
-    link: "/dashboard/customer/orders",
+    link: `/dashboard/customer/orders/${orderId}`,
   });
 
   const [hydrated] = await hydrateOrders([updated]);

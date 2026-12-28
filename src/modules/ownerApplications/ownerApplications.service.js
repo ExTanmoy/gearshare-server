@@ -1,4 +1,4 @@
-import { getCollections } from "../../config/db.js";
+import { getCollections, withTransaction } from "../../config/db.js";
 import { ApiError } from "../../middleware/error.middleware.js";
 import { APPLICATION_STATUSES, OWNER_STATUSES, ROLES } from "../../utils/constants.js";
 import { isHttpUrl, isValidObjectId, serializeId, toObjectId } from "../../utils/mongo.js";
@@ -54,19 +54,23 @@ export async function submitOwnerApplication(user, payload) {
     updatedAt: now,
   };
 
-  const result = await ownerApplications.insertOne(doc);
-
-  await users.updateOne(
-    { _id: toObjectId(user.id) },
-    {
-      $set: {
-        ownerStatus: OWNER_STATUSES.PENDING,
-        businessName,
-        businessDescription,
-        updatedAt: now,
+  const result = await withTransaction(async (session) => {
+    const opts = session ? { session } : {};
+    const inserted = await ownerApplications.insertOne(doc, opts);
+    await users.updateOne(
+      { _id: toObjectId(user.id) },
+      {
+        $set: {
+          ownerStatus: OWNER_STATUSES.PENDING,
+          businessName,
+          businessDescription,
+          updatedAt: now,
+        },
       },
-    },
-  );
+      opts,
+    );
+    return inserted;
+  });
 
   // Notify all admins about the new application
   const admins = await users.find({ role: ROLES.ADMIN }).project({ _id: 1 }).toArray();
@@ -148,50 +152,62 @@ export async function reviewOwnerApplication(adminUser, applicationId, { status,
   }
 
   const now = new Date();
-  await ownerApplications.updateOne(
-    { _id: appDoc._id },
-    {
-      $set: {
-        status,
-        reviewedBy: adminUser.id,
-        reviewedAt: now,
-        rejectionReason: status === "rejected" ? String(rejectionReason || "").trim() : "",
-        updatedAt: now,
-      },
-    },
-  );
+  const cleanReason = status === "rejected" ? String(rejectionReason || "").trim() : "";
 
-  if (isValidObjectId(appDoc.customerId)) {
-    const applicant = await users.findOne({ _id: toObjectId(appDoc.customerId) });
-    if (status === "approved") {
-      await users.updateOne(
-        { _id: toObjectId(appDoc.customerId) },
-        {
-          $set: {
-            role: ROLES.OWNER,
-            ownerStatus: OWNER_STATUSES.APPROVED,
-            businessName: appDoc.businessName,
-            businessDescription: appDoc.businessDescription,
-            updatedAt: now,
-          },
+  await withTransaction(async (session) => {
+    const opts = session ? { session } : {};
+    const updatedApp = await ownerApplications.findOneAndUpdate(
+      { _id: appDoc._id, status: "pending" },
+      {
+        $set: {
+          status,
+          reviewedBy: adminUser.id,
+          reviewedAt: now,
+          rejectionReason: cleanReason,
+          updatedAt: now,
         },
-      );
-    } else {
-      // On rejection, customer remains a buyer/customer (or rejected owner if registered as owner)
-      const nextRole =
-        applicant?.role === ROLES.OWNER ? ROLES.CUSTOMER : applicant?.role || ROLES.CUSTOMER;
-      await users.updateOne(
-        { _id: toObjectId(appDoc.customerId) },
-        {
-          $set: {
-            role: nextRole,
-            ownerStatus: OWNER_STATUSES.REJECTED,
-            updatedAt: now,
-          },
-        },
-      );
+      },
+      { returnDocument: "after", ...opts },
+    );
+    if (!updatedApp) {
+      throw new ApiError(409, "This application has already been reviewed.");
     }
 
+    if (isValidObjectId(appDoc.customerId)) {
+      const applicant = await users.findOne({ _id: toObjectId(appDoc.customerId) }, opts);
+      if (status === "approved") {
+        await users.updateOne(
+          { _id: toObjectId(appDoc.customerId) },
+          {
+            $set: {
+              role: ROLES.OWNER,
+              ownerStatus: OWNER_STATUSES.APPROVED,
+              businessName: appDoc.businessName,
+              businessDescription: appDoc.businessDescription,
+              updatedAt: now,
+            },
+          },
+          opts,
+        );
+      } else {
+        const nextRole =
+          applicant?.role === ROLES.OWNER ? ROLES.CUSTOMER : applicant?.role || ROLES.CUSTOMER;
+        await users.updateOne(
+          { _id: toObjectId(appDoc.customerId) },
+          {
+            $set: {
+              role: nextRole,
+              ownerStatus: OWNER_STATUSES.REJECTED,
+              updatedAt: now,
+            },
+          },
+          opts,
+        );
+      }
+    }
+  });
+
+  if (isValidObjectId(appDoc.customerId)) {
     await createNotification({
       userId: appDoc.customerId,
       title:
@@ -201,9 +217,9 @@ export async function reviewOwnerApplication(adminUser, applicationId, { status,
       message:
         status === "approved"
           ? `Congratulations! Your business "${appDoc.businessName}" is approved. You can now create listings.`
-          : `Your application for "${appDoc.businessName}" was rejected.${rejectionReason ? ` Reason: ${rejectionReason}` : ""}`,
+          : `Your application for "${appDoc.businessName}" was rejected.${cleanReason ? ` Reason: ${cleanReason}` : ""}`,
       type: status === "approved" ? "success" : "warning",
-      link: status === "approved" ? "/dashboard/owner/add-listing" : "/dashboard/become-owner",
+      link: status === "approved" ? "/dashboard/owner/listings/create" : "/dashboard/become-owner",
     });
   }
 
@@ -212,6 +228,6 @@ export async function reviewOwnerApplication(adminUser, applicationId, { status,
     status,
     reviewedBy: adminUser.id,
     reviewedAt: now,
-    rejectionReason: status === "rejected" ? String(rejectionReason || "").trim() : "",
+    rejectionReason: cleanReason,
   });
 }

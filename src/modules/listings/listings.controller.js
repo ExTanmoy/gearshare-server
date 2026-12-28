@@ -33,7 +33,10 @@ export const getMyListings = asyncHandler(async (req, res) => {
 });
 
 export const getAdminListings = asyncHandler(async (req, res) => {
-  const items = await listAdminListings(req.query.status);
+  const items = await listAdminListings({
+    status: req.query.status,
+    search: req.query.search,
+  });
   sendSuccess(res, { items });
 });
 

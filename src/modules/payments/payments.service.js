@@ -1,4 +1,4 @@
-import { getCollections } from "../../config/db.js";
+import { getCollections, withTransaction } from "../../config/db.js";
 import { getStripe } from "../../config/stripe.js";
 import { ApiError } from "../../middleware/error.middleware.js";
 import { isValidObjectId, serializeId, toObjectId } from "../../utils/mongo.js";
@@ -46,52 +46,63 @@ export async function confirmStripePayment(user, { orderId, sessionId }) {
 
   const now = new Date();
 
-  await payments.updateOne(
-    { orderId },
-    {
-      $set: {
-        transactionId,
-        amount: Number(order.amount),
-        method: "stripe",
-        status: "paid",
-        gatewayResponse: {
-          sessionId: session.id,
-          paymentStatus: session.payment_status,
-          currency: session.currency,
-          amountTotal: session.amount_total,
+  const payment = await withTransaction(async (dbSession) => {
+    const opts = dbSession ? { session: dbSession } : {};
+
+    await payments.updateOne(
+      { orderId },
+      {
+        $set: {
+          transactionId,
+          amount: Number(order.amount),
+          method: "stripe",
+          status: "paid",
+          gatewayResponse: {
+            sessionId: session.id,
+            paymentStatus: session.payment_status,
+            currency: session.currency,
+            amountTotal: session.amount_total,
+          },
+          paidAt: now,
+          updatedAt: now,
         },
-        paidAt: now,
-        updatedAt: now,
+        $setOnInsert: {
+          orderId,
+          customerId: order.customerId,
+          ownerId: order.ownerId,
+          createdAt: now,
+        },
       },
-      $setOnInsert: {
-        orderId,
-        customerId: order.customerId,
-        ownerId: order.ownerId,
-        createdAt: now,
-      },
-    },
-    { upsert: true },
-  );
-
-  await orders.updateOne(
-    { _id: order._id },
-    {
-      $set: {
-        paymentStatus: "paid",
-        status: order.status === "pending" ? "confirmed" : order.status,
-        paidAt: now,
-        updatedAt: now,
-      },
-    },
-  );
-
-  // Mark single-item listing as sold so it cannot be purchased twice
-  if (isValidObjectId(order.listingId)) {
-    await listings.updateOne(
-      { _id: toObjectId(order.listingId) },
-      { $set: { status: "sold", updatedAt: now } },
+      { upsert: true, ...opts },
     );
-  }
+
+    const updatedOrder = await orders.findOneAndUpdate(
+      { _id: order._id, paymentStatus: { $ne: "paid" } },
+      {
+        $set: {
+          paymentStatus: "paid",
+          status: order.status === "pending" ? "confirmed" : order.status,
+          paidAt: now,
+          updatedAt: now,
+        },
+      },
+      { returnDocument: "after", ...opts },
+    );
+
+    // Mark single-item listing as sold only if it is currently publicly available
+    if (updatedOrder && isValidObjectId(order.listingId)) {
+      await listings.updateOne(
+        {
+          _id: toObjectId(order.listingId),
+          status: { $in: ["approved", "active"] },
+        },
+        { $set: { status: "sold", updatedAt: now } },
+        opts,
+      );
+    }
+
+    return payments.findOne({ orderId }, opts);
+  });
 
   await Promise.all([
     createNotification({
@@ -99,18 +110,17 @@ export async function confirmStripePayment(user, { orderId, sessionId }) {
       title: "Payment confirmed",
       message: `Your payment for "${order.listingTitle}" succeeded. Your order is confirmed.`,
       type: "success",
-      link: "/dashboard/customer/orders",
+      link: `/dashboard/customer/orders/${orderId}`,
     }),
     createNotification({
       userId: order.ownerId,
       title: "Order paid & confirmed",
       message: `Payment received for "${order.listingTitle}". Ready to ship!`,
       type: "success",
-      link: "/dashboard/owner/orders",
+      link: "/dashboard/owner/sales",
     }),
   ]);
 
-  const payment = await payments.findOne({ orderId });
   return {
     alreadyPaid: false,
     paymentStatus: "paid",

@@ -100,6 +100,63 @@ export async function getReviewsForOwner(ownerId) {
   };
 }
 
+export async function listMyReviews(reviewerId) {
+  const { reviews, listings } = getCollections();
+  const docs = await reviews
+    .find({ reviewerId: String(reviewerId) })
+    .sort({ createdAt: -1 })
+    .toArray();
+
+  const listingIds = [...new Set(docs.map((d) => d.listingId).filter(isValidObjectId))];
+  const listingDocs = listingIds.length
+    ? await listings
+        .find(
+          { _id: { $in: listingIds.map(toObjectId) } },
+          { projection: { title: 1, images: 1 } },
+        )
+        .toArray()
+    : [];
+  const listingMap = Object.fromEntries(
+    listingDocs.map((l) => [
+      String(l._id),
+      { id: String(l._id), title: l.title || "", image: l.images?.[0] || "" },
+    ]),
+  );
+
+  return docs.map((d) => ({
+    ...serializeId(d),
+    listing: listingMap[d.listingId] || null,
+  }));
+}
+
+export async function listRecentTestimonials(limit = 3) {
+  const safeLimit = Math.min(Math.max(1, Number(limit) || 3), 12);
+  const { reviews, listings } = getCollections();
+  const docs = await reviews
+    .find({ rating: { $gte: 4 } })
+    .sort({ createdAt: -1 })
+    .limit(safeLimit)
+    .toArray();
+
+  const listingIds = [...new Set(docs.map((d) => d.listingId).filter(isValidObjectId))];
+  const listingDocs = listingIds.length
+    ? await listings
+        .find(
+          { _id: { $in: listingIds.map(toObjectId) } },
+          { projection: { title: 1 } },
+        )
+        .toArray()
+    : [];
+  const listingMap = Object.fromEntries(
+    listingDocs.map((l) => [String(l._id), l.title || "GearShare item"]),
+  );
+
+  return docs.map((d) => ({
+    ...serializeId(d),
+    listingTitle: listingMap[d.listingId] || "GearShare item",
+  }));
+}
+
 export async function listAllReviews() {
   const { reviews } = getCollections();
   const docs = await reviews.find({}).sort({ createdAt: -1 }).toArray();

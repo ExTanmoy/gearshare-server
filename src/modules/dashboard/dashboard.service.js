@@ -1,4 +1,5 @@
 import { getCollections } from "../../config/db.js";
+import { serializeId } from "../../utils/mongo.js";
 
 function buildMonthlySeries(rows, valueKey) {
   const year = new Date().getFullYear();
@@ -14,14 +15,23 @@ function buildMonthlySeries(rows, valueKey) {
 
 export async function getCustomerDashboard(userId) {
   const { orders, wishlist, reviews, notifications } = getCollections();
-  const [totalOrders, deliveredOrders, wishlistCount, reviewsWritten, unreadNotifications] =
-    await Promise.all([
-      orders.countDocuments({ customerId: userId }),
-      orders.countDocuments({ customerId: userId, status: "delivered" }),
-      wishlist.countDocuments({ userId }),
-      reviews.countDocuments({ reviewerId: userId }),
-      notifications.countDocuments({ userId, isRead: false }),
-    ]);
+  const [
+    totalOrders,
+    deliveredOrders,
+    wishlistCount,
+    reviewsWritten,
+    unreadNotifications,
+    recentOrders,
+    recentReviews,
+  ] = await Promise.all([
+    orders.countDocuments({ customerId: userId }),
+    orders.countDocuments({ customerId: userId, status: "delivered" }),
+    wishlist.countDocuments({ userId }),
+    reviews.countDocuments({ reviewerId: userId }),
+    notifications.countDocuments({ userId, isRead: false }),
+    orders.find({ customerId: userId }).sort({ createdAt: -1 }).limit(5).toArray(),
+    reviews.find({ reviewerId: userId }).sort({ createdAt: -1 }).limit(5).toArray(),
+  ]);
 
   const spentAgg = await orders
     .aggregate([
@@ -37,6 +47,8 @@ export async function getCustomerDashboard(userId) {
     reviewsWritten,
     unreadNotifications,
     totalSpent: Number(spentAgg[0]?.total || 0),
+    recentOrders: recentOrders.map(serializeId),
+    recentReviews: recentReviews.map(serializeId),
   };
 }
 
@@ -48,17 +60,23 @@ export async function getOwnerDashboard(ownerId) {
     listingCount,
     activeListings,
     pendingListings,
+    soldListings,
     totalOrders,
     deliveredOrders,
+    pendingShipments,
+    recentOrders,
     revenueAgg,
     monthlyAgg,
     ratingAgg,
   ] = await Promise.all([
-    listings.countDocuments({ ownerId }),
+    listings.countDocuments({ ownerId, status: { $ne: "removed" } }),
     listings.countDocuments({ ownerId, status: { $in: ["approved", "active"] } }),
     listings.countDocuments({ ownerId, status: "pending" }),
+    listings.countDocuments({ ownerId, status: "sold" }),
     orders.countDocuments({ ownerId }),
     orders.countDocuments({ ownerId, status: "delivered" }),
+    orders.countDocuments({ ownerId, status: "confirmed" }),
+    orders.find({ ownerId }).sort({ createdAt: -1 }).limit(5).toArray(),
     payments
       .aggregate([
         { $match: { ownerId, status: "paid" } },
@@ -84,12 +102,15 @@ export async function getOwnerDashboard(ownerId) {
     listingCount,
     activeListings,
     pendingListings,
+    soldListings,
     totalOrders,
     deliveredOrders,
+    pendingShipments,
     totalEarnings: Number(revenueAgg[0]?.total || 0),
     avgRating: ratingAgg[0] ? Number(ratingAgg[0].avg.toFixed(1)) : 0,
     reviewCount: Number(ratingAgg[0]?.count || 0),
     monthlyEarnings: buildMonthlySeries(monthlyAgg, "earnings"),
+    recentOrders: recentOrders.map(serializeId),
   };
 }
 

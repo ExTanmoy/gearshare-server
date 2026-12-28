@@ -17,13 +17,13 @@ import { createNotification } from "../notifications/notifications.service.js";
 
 async function hydrateListings(docs) {
   if (!docs.length) return [];
-  const { categories, users, reviews } = getCollections();
+  const { categories, users, reviews, orders } = getCollections();
 
   const categoryIds = [...new Set(docs.map((d) => d.categoryId).filter(isValidObjectId))];
   const ownerIds = [...new Set(docs.map((d) => d.ownerId).filter(isValidObjectId))];
   const listingIds = docs.map((d) => String(d._id));
 
-  const [categoryDocs, ownerDocs, reviewStats] = await Promise.all([
+  const [categoryDocs, ownerDocs, reviewStats, salesStats] = await Promise.all([
     categoryIds.length
       ? categories.find({ _id: { $in: categoryIds.map(toObjectId) } }).toArray()
       : [],
@@ -43,6 +43,27 @@ async function hydrateListings(docs) {
             _id: "$listingId",
             avgRating: { $avg: "$rating" },
             reviewCount: { $sum: 1 },
+          },
+        },
+      ])
+      .toArray(),
+    orders
+      .aggregate([
+        {
+          $match: {
+            listingId: { $in: listingIds },
+            status: { $nin: ["cancelled", "refunded"] },
+          },
+        },
+        {
+          $group: {
+            _id: "$listingId",
+            salesCount: { $sum: 1 },
+            salesRevenue: {
+              $sum: {
+                $cond: [{ $eq: ["$paymentStatus", "paid"] }, "$amount", 0],
+              },
+            },
           },
         },
       ])
@@ -72,6 +93,15 @@ async function hydrateListings(docs) {
       },
     ]),
   );
+  const salesMap = Object.fromEntries(
+    salesStats.map((s) => [
+      String(s._id),
+      {
+        salesCount: Number(s.salesCount || 0),
+        salesRevenue: Number(s.salesRevenue || 0),
+      },
+    ]),
+  );
 
   return docs.map((doc) => {
     const id = String(doc._id);
@@ -79,6 +109,7 @@ async function hydrateListings(docs) {
     const category = catMap[doc.categoryId] || null;
     const owner = ownerMap[doc.ownerId] || doc.owner || null;
     const stats = ratingMap[id] || { avgRating: 0, reviewCount: 0 };
+    const sales = salesMap[id] || { salesCount: 0, salesRevenue: 0 };
 
     return {
       ...serializeId(doc),
@@ -89,6 +120,8 @@ async function hydrateListings(docs) {
       owner,
       rating: stats.avgRating,
       reviewCount: stats.reviewCount,
+      salesCount: sales.salesCount,
+      salesRevenue: sales.salesRevenue,
     };
   });
 }
@@ -155,13 +188,18 @@ export async function listPublicListings(params = {}) {
 
   const items = await hydrateListings(rawItems);
 
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+
   return {
     items,
     pagination: {
       page,
       limit,
       total,
-      pages: Math.max(1, Math.ceil(total / limit)),
+      pages: totalPages,
+      totalPages,
+      totalResults: total,
+      pageSize: limit,
     },
   };
 }
@@ -416,6 +454,17 @@ export async function deleteListing(user, listingId) {
     );
   }
 
+  const existingOrdersCount = await orders.countDocuments({ listingId });
+  if (existingOrdersCount > 0) {
+    // Preserve historical order references via soft-delete
+    await listings.updateOne(
+      { _id: existing._id },
+      { $set: { status: "removed", isFeatured: false, deletedAt: new Date(), updatedAt: new Date() } },
+    );
+    await wishlist.deleteMany({ listingId });
+    return { message: "Listing archived to preserve historical order records." };
+  }
+
   await listings.deleteOne({ _id: existing._id });
   await wishlist.deleteMany({ listingId });
   return { message: "Listing deleted successfully." };
@@ -424,17 +473,31 @@ export async function deleteListing(user, listingId) {
 export async function listOwnerListings(ownerId) {
   const { listings } = getCollections();
   const docs = await listings
-    .find({ ownerId: String(ownerId) })
+    .find({ ownerId: String(ownerId), status: { $ne: "removed" } })
     .sort({ createdAt: -1 })
     .toArray();
   return hydrateListings(docs);
 }
 
-export async function listAdminListings(status = "") {
+export async function listAdminListings(params = {}) {
+  const status = typeof params === "string" ? params : params?.status || "";
+  const search = typeof params === "object" && params?.search ? String(params.search).trim() : "";
+
   const { listings } = getCollections();
   const query = {};
   if (status && status !== "all" && LISTING_STATUSES.includes(status)) {
     query.status = status;
+  } else if (!status || status === "all") {
+    query.status = { $ne: "removed" };
+  }
+  if (search) {
+    const regex = { $regex: escapeRegex(search), $options: "i" };
+    query.$or = [
+      { title: regex },
+      { description: regex },
+      { categoryName: regex },
+      { location: regex },
+    ];
   }
   const docs = await listings.find(query).sort({ createdAt: -1 }).toArray();
   return hydrateListings(docs);

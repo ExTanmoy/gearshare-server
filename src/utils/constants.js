@@ -24,6 +24,7 @@ export const LISTING_STATUSES = Object.freeze([
   "rejected",
   "sold",
   "active",
+  "removed",
 ]);
 
 export const PUBLIC_LISTING_STATUSES = Object.freeze(["approved", "active"]);

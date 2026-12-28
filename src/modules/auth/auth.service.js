@@ -30,6 +30,12 @@ export async function updateProfileById(userId, payload) {
     throw new ApiError(400, "Profile image must be a valid http(s) URL.");
   }
 
+  const { users } = getCollections();
+  const existing = await users.findOne({ _id: toObjectId(userId) });
+  if (!existing) {
+    throw new ApiError(404, "Profile not found.");
+  }
+
   const updates = {
     name,
     image,
@@ -39,7 +45,15 @@ export async function updateProfileById(userId, payload) {
     updatedAt: new Date(),
   };
 
-  const { users } = getCollections();
+  if (existing.role === "owner") {
+    if (payload?.businessName !== undefined) {
+      updates.businessName = String(payload.businessName || "").trim();
+    }
+    if (payload?.businessDescription !== undefined) {
+      updates.businessDescription = String(payload.businessDescription || "").trim();
+    }
+  }
+
   const result = await users.findOneAndUpdate(
     { _id: toObjectId(userId) },
     { $set: updates },
