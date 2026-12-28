@@ -3,48 +3,94 @@ import { env } from "./env.js";
 
 let client;
 let db;
+let connectPromise = null;
 let transactionsSupported = null;
+let closing = false;
+
+const MONGO_CLIENT_OPTIONS = {
+  maxPoolSize: 10,
+  minPoolSize: 1,
+  serverSelectionTimeoutMS: 10_000,
+  connectTimeoutMS: 10_000,
+  socketTimeoutMS: 45_000,
+  retryWrites: true,
+  retryReads: true,
+};
+
+function isTopologyClosed(mongoClient) {
+  if (!mongoClient) return true;
+  const topology = mongoClient.topology;
+  if (!topology) return false;
+  return Boolean(topology.isClosed?.() || topology.isDestroyed?.());
+}
 
 export async function connectDB() {
-  if (db) return db;
+  if (db && client && !isTopologyClosed(client)) {
+    return db;
+  }
+
+  if (connectPromise) {
+    return connectPromise;
+  }
+
   if (!env.mongodbUri) {
     throw new Error("MONGODB_URI is missing in server environment.");
   }
 
-  client = new MongoClient(env.mongodbUri);
-  await client.connect();
-  db = client.db(env.dbName);
+  closing = false;
 
-  // Detect whether deployment supports multi-document transactions (replica set / mongos)
-  try {
-    const hello = await db.command({ hello: 1 });
-    transactionsSupported = Boolean(hello.setName || hello.msg === "isdbgrid");
-  } catch {
-    transactionsSupported = false;
-  }
+  connectPromise = (async () => {
+    try {
+      const nextClient = new MongoClient(env.mongodbUri, MONGO_CLIENT_OPTIONS);
+      nextClient.on("close", () => {
+        if (!closing && client === nextClient) {
+          db = undefined;
+          transactionsSupported = null;
+        }
+      });
 
-  console.log(
-    `Connected to MongoDB database: ${env.dbName} (transactions: ${transactionsSupported ? "enabled" : "fallback"})`,
-  );
-  return db;
+      await nextClient.connect();
+      const nextDb = nextClient.db(env.dbName);
+
+      // Detect whether deployment supports multi-document transactions (replica set / mongos)
+      try {
+        const hello = await nextDb.command({ hello: 1 });
+        transactionsSupported = Boolean(hello.setName || hello.msg === "isdbgrid");
+      } catch {
+        transactionsSupported = false;
+      }
+
+      client = nextClient;
+      db = nextDb;
+
+      console.log(
+        `Connected to MongoDB database: ${env.dbName} (transactions: ${transactionsSupported ? "enabled" : "fallback"})`,
+      );
+      return db;
+    } finally {
+      connectPromise = null;
+    }
+  })();
+
+  return connectPromise;
 }
 
 export function getDB() {
-  if (!db) {
-    throw new Error("Database not initialized. Call connectDB() first.");
+  if (!db || !client || isTopologyClosed(client)) {
+    throw new Error("Database not connected. Call connectDB() first.");
   }
   return db;
 }
 
 export function getClient() {
-  if (!client) {
-    throw new Error("Database client not initialized. Call connectDB() first.");
+  if (!client || isTopologyClosed(client)) {
+    throw new Error("Database client not connected. Call connectDB() first.");
   }
   return client;
 }
 
 export async function withTransaction(callback) {
-  if (!client || transactionsSupported === false) {
+  if (!client || isTopologyClosed(client) || transactionsSupported === false) {
     return callback(null);
   }
 
@@ -87,10 +133,12 @@ export function getCollections() {
 }
 
 export async function closeDB() {
+  closing = true;
   if (client) {
-    await client.close();
+    const toClose = client;
     client = undefined;
     db = undefined;
     transactionsSupported = null;
+    await toClose.close();
   }
 }

@@ -21,7 +21,6 @@ export const env = {
     .trim()
     .replace(/\/$/, ""),
   stripeSecretKey: process.env.STRIPE_SECRET_KEY || "",
-  stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || "",
   imgbbApiKey: process.env.IMGBB_API_KEY || "",
   geminiApiKey: process.env.GEMINI_API_KEY || "",
   geminiModel: process.env.GEMINI_MODEL || "gemini-2.5-flash",
@@ -32,6 +31,8 @@ export function validateEnv() {
     throw new Error("MONGODB_URI is required in server environment.");
   }
   if (!env.stripeSecretKey) {
-    throw new Error("STRIPE_SECRET_KEY is required in server environment.");
+    console.warn(
+      "WARNING: STRIPE_SECRET_KEY is not set. Stripe checkout endpoints will return 503 until configured.",
+    );
   }
 }

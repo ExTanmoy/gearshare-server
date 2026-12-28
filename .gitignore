@@ -1,8 +1,15 @@
+# dependencies
 node_modules/
 
+# environment files
 .env
 .env.*
 !.env.example
 
+# logs & temp
 npm-debug.log*
-coverage/
+yarn-debug.log*
+yarn-error.log*
+*.log
+.DS_Store
+*.pem

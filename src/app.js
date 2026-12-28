@@ -1,8 +1,9 @@
 import express from "express";
 import cors from "cors";
 import { env } from "./config/env.js";
-import { getDB } from "./config/db.js";
+import { connectDB, getDB } from "./config/db.js";
 import { errorHandler, notFoundHandler } from "./middleware/error.middleware.js";
+import { createRateLimiter, securityHeaders } from "./middleware/security.middleware.js";
 import { sendSuccess } from "./utils/response.js";
 
 import authRoutes from "./modules/auth/auth.routes.js";
@@ -21,15 +22,59 @@ import aiAssistantRoutes from "./modules/aiAssistant/aiAssistant.routes.js";
 
 const app = express();
 
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
+app.use(securityHeaders);
+
+// Strict allowlist CORS configuration (allows requests with no Origin for health/server-to-server)
+const allowedOrigins = new Set(env.clientUrl);
 app.use(
   cors({
-    origin: env.clientUrl.length ? env.clientUrl : true,
+    origin(origin, callback) {
+      if (!origin) {
+        callback(null, true);
+        return;
+      }
+      const normalized = origin.replace(/\/$/, "");
+      if (allowedOrigins.has(normalized)) {
+        callback(null, true);
+        return;
+      }
+      if (
+        env.nodeEnv !== "production" &&
+        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalized)
+      ) {
+        callback(null, true);
+        return;
+      }
+      callback(new Error("Origin not allowed by CORS"));
+    },
     credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
   }),
 );
+
 app.use(express.json({ limit: "12mb" }));
 
-// Health check
+// General API rate limiter
+const generalLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 180,
+  message: "Too many requests. Please wait a moment and try again.",
+});
+
+// Ensure MongoDB stays connected (prevents MongoTopologyClosedError after transient drops)
+app.use("/api", async (_req, _res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Health check endpoints (before rate limiter so platform probes never get throttled)
 app.get("/", (_req, res) => {
   sendSuccess(res, { message: "GearShare Marketplace API is running.", status: "ok" });
 });
@@ -41,11 +86,16 @@ app.get("/api/health", async (_req, res, next) => {
       status: "ok",
       database: "connected",
       service: "gearshare-marketplace-api",
+      environment: env.nodeEnv,
+      uptimeSeconds: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
     });
   } catch (err) {
     next(err);
   }
 });
+
+app.use("/api", generalLimiter);
 
 // Modular feature routes
 app.use("/api/auth", authRoutes);

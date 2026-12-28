@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "check": "node --check src/server.js && node --check src/app.js"
+    "seed": "node src/scripts/seed.dev.js",
+    "check": "node --check src/server.js && node --check src/app.js && node --check src/scripts/seed.dev.js"
   },
   "keywords": [],
   "author": "",

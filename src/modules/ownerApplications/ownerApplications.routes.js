@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { verifyAdmin, verifyToken } from "../../middleware/auth.middleware.js";
+import { createRateLimiter } from "../../middleware/security.middleware.js";
 import {
   createApplication,
   getAllApplications,
@@ -9,8 +10,14 @@ import {
 
 const router = Router();
 
+const appSubmitLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 10,
+  message: "Too many application submissions. Please wait a minute and try again.",
+});
+
 router.use(verifyToken);
-router.post("/", createApplication);
+router.post("/", appSubmitLimiter, createApplication);
 router.get("/me", getMyApplications);
 
 router.get("/admin", verifyAdmin, getAllApplications);

@@ -5,6 +5,7 @@ import {
   verifyOwner,
   verifyToken,
 } from "../../middleware/auth.middleware.js";
+import { createRateLimiter } from "../../middleware/security.middleware.js";
 import {
   cancelOrder,
   confirmDelivery,
@@ -19,10 +20,16 @@ import {
 
 const router = Router();
 
+const orderCreateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 15,
+  message: "Too many order submissions. Please wait a minute and try again.",
+});
+
 router.use(verifyToken);
 
 // Buyers (any authenticated non-banned user can purchase, including approved owners)
-router.post("/", postOrder);
+router.post("/", orderCreateLimiter, postOrder);
 router.get("/my", getMyOrders);
 
 // Owner orders

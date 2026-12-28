@@ -1,4 +1,5 @@
 import { sendError } from "../utils/response.js";
+import { env } from "../config/env.js";
 
 export class ApiError extends Error {
   constructor(statusCode, message, details = undefined) {
@@ -30,6 +31,16 @@ export function errorHandler(err, _req, res, _next) {
     return;
   }
 
+  if (
+    err?.name === "MongoTopologyClosedError" ||
+    err?.name === "MongoNetworkError" ||
+    err?.name === "MongoServerSelectionError"
+  ) {
+    console.error("[MongoDB Error]", err?.name, err?.message);
+    sendError(res, "Database is temporarily unavailable. Please try again.", 503);
+    return;
+  }
+
   if (err?.type === "entity.parse.failed") {
     sendError(res, "Invalid JSON request body.", 400);
     return;
@@ -40,10 +51,17 @@ export function errorHandler(err, _req, res, _next) {
     return;
   }
 
+  if (err?.message === "Origin not allowed by CORS") {
+    sendError(res, "Origin not allowed by CORS.", 403);
+    return;
+  }
+
   console.error("[API Error]", err);
-  sendError(
-    res,
-    err?.message || "Internal server error.",
-    err?.statusCode || 500,
-  );
+  const isProd = env.nodeEnv === "production";
+  const statusCode = err?.statusCode || 500;
+  const safeMessage =
+    isProd && statusCode >= 500
+      ? "Internal server error."
+      : err?.message || "Internal server error.";
+  sendError(res, safeMessage, statusCode);
 }
