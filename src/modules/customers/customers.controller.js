@@ -12,6 +12,7 @@ export const getUsers = asyncHandler(async (req, res) => {
     search: req.query.search,
     role: req.query.role,
     status: req.query.status,
+    ownerStatus: req.query.ownerStatus,
   });
   sendSuccess(res, { users });
 });

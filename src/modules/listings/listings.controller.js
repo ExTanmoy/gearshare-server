@@ -36,6 +36,7 @@ export const getAdminListings = asyncHandler(async (req, res) => {
   const items = await listAdminListings({
     status: req.query.status,
     search: req.query.search,
+    sort: req.query.sort,
   });
   sendSuccess(res, { items });
 });

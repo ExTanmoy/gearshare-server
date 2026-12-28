@@ -28,7 +28,13 @@ export const getOwnerOrderList = asyncHandler(async (req, res) => {
 });
 
 export const getAdminOrderList = asyncHandler(async (req, res) => {
-  const orders = await listAllOrders(req.query.status);
+  const orders = await listAllOrders({
+    status: req.query.status,
+    paymentStatus: req.query.paymentStatus,
+    search: req.query.search,
+    from: req.query.from,
+    to: req.query.to,
+  });
   sendSuccess(res, { orders });
 });
 

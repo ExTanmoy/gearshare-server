@@ -482,6 +482,7 @@ export async function listOwnerListings(ownerId) {
 export async function listAdminListings(params = {}) {
   const status = typeof params === "string" ? params : params?.status || "";
   const search = typeof params === "object" && params?.search ? String(params.search).trim() : "";
+  const sort = typeof params === "object" && params?.sort ? String(params.sort) : "recent";
 
   const { listings } = getCollections();
   const query = {};
@@ -499,7 +500,13 @@ export async function listAdminListings(params = {}) {
       { location: regex },
     ];
   }
-  const docs = await listings.find(query).sort({ createdAt: -1 }).toArray();
+
+  let sortRule = { createdAt: -1 };
+  if (sort === "price-asc") sortRule = { price: 1 };
+  else if (sort === "price-desc") sortRule = { price: -1 };
+  else if (sort === "popular" || sort === "views") sortRule = { views: -1, createdAt: -1 };
+
+  const docs = await listings.find(query).sort(sortRule).toArray();
   return hydrateListings(docs);
 }
 

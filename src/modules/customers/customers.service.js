@@ -9,8 +9,8 @@ import {
 } from "../../utils/mongo.js";
 import { createNotification } from "../notifications/notifications.service.js";
 
-export async function listAllUsers({ search = "", role = "", status = "" } = {}) {
-  const { users } = getCollections();
+export async function listAllUsers({ search = "", role = "", status = "", ownerStatus = "" } = {}) {
+  const { users, listings, orders } = getCollections();
   const query = {};
 
   if (search && search.trim()) {
@@ -20,8 +20,17 @@ export async function listAllUsers({ search = "", role = "", status = "" } = {})
   if (role && Object.values(ROLES).includes(role)) {
     query.role = role;
   }
+  if (ownerStatus && Object.values(OWNER_STATUSES).includes(ownerStatus)) {
+    query.ownerStatus = ownerStatus;
+  }
   if (status === "banned" || status === "suspended") {
-    query.$or = [{ isBanned: true }, { banned: true }, { status: "suspended" }];
+    const banFilter = [{ isBanned: true }, { banned: true }, { status: "suspended" }];
+    if (query.$or) {
+      query.$and = [{ $or: query.$or }, { $or: banFilter }];
+      delete query.$or;
+    } else {
+      query.$or = banFilter;
+    }
   } else if (status === "active") {
     query.isBanned = { $ne: true };
     query.banned = { $ne: true };
@@ -29,7 +38,60 @@ export async function listAllUsers({ search = "", role = "", status = "" } = {})
   }
 
   const all = await users.find(query).sort({ createdAt: -1 }).toArray();
-  return all.map(sanitizeUser);
+  const userIds = all.map((u) => String(u._id));
+
+  // Attach listing count and sales stats via MongoDB aggregation
+  const [listingStats, salesStats] = userIds.length
+    ? await Promise.all([
+        listings
+          .aggregate([
+            { $match: { ownerId: { $in: userIds }, status: { $ne: "removed" } } },
+            { $group: { _id: "$ownerId", listingCount: { $sum: 1 } } },
+          ])
+          .toArray(),
+        orders
+          .aggregate([
+            {
+              $match: {
+                ownerId: { $in: userIds },
+                paymentStatus: "paid",
+              },
+            },
+            {
+              $group: {
+                _id: "$ownerId",
+                salesCount: { $sum: 1 },
+                salesRevenue: { $sum: "$amount" },
+              },
+            },
+          ])
+          .toArray(),
+      ])
+    : [[], []];
+
+  const listingMap = Object.fromEntries(
+    listingStats.map((row) => [String(row._id), Number(row.listingCount || 0)]),
+  );
+  const salesMap = Object.fromEntries(
+    salesStats.map((row) => [
+      String(row._id),
+      {
+        salesCount: Number(row.salesCount || 0),
+        salesRevenue: Number(row.salesRevenue || 0),
+      },
+    ]),
+  );
+
+  return all.map((u) => {
+    const id = String(u._id);
+    const sales = salesMap[id] || { salesCount: 0, salesRevenue: 0 };
+    return {
+      ...sanitizeUser(u),
+      listingCount: listingMap[id] || 0,
+      salesCount: sales.salesCount,
+      salesRevenue: sales.salesRevenue,
+    };
+  });
 }
 
 export async function updateUserRole(actorId, targetId, role) {

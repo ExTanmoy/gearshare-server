@@ -5,7 +5,7 @@ import {
   PUBLIC_LISTING_STATUSES,
   ROLES,
 } from "../../utils/constants.js";
-import { isValidObjectId, serializeId, toObjectId } from "../../utils/mongo.js";
+import { escapeRegex, isValidObjectId, serializeId, toObjectId } from "../../utils/mongo.js";
 import { createNotification } from "../notifications/notifications.service.js";
 
 const ALLOWED_OWNER_TRANSITIONS = Object.freeze({
@@ -174,12 +174,62 @@ export async function listOwnerOrders(ownerId) {
   return hydrateOrders(docs);
 }
 
-export async function listAllOrders(status = "") {
-  const { orders } = getCollections();
+export async function listAllOrders(params = {}) {
+  const status = typeof params === "string" ? params : params?.status || "";
+  const paymentStatus = typeof params === "object" ? params?.paymentStatus || "" : "";
+  const search = typeof params === "object" && params?.search ? String(params.search).trim() : "";
+  const from = typeof params === "object" ? params?.from : "";
+  const to = typeof params === "object" ? params?.to : "";
+
+  const { orders, users } = getCollections();
   const query = {};
   if (status && status !== "all" && ORDER_STATUSES.includes(status)) {
     query.status = status;
   }
+  if (paymentStatus && paymentStatus !== "all" && ["unpaid", "paid", "failed", "refunded"].includes(paymentStatus)) {
+    query.paymentStatus = paymentStatus;
+  }
+  if (from || to) {
+    query.createdAt = {};
+    if (from) {
+      const fromDate = new Date(from);
+      if (!Number.isNaN(fromDate.getTime())) query.createdAt.$gte = fromDate;
+    }
+    if (to) {
+      const toDate = new Date(to);
+      if (!Number.isNaN(toDate.getTime())) {
+        toDate.setHours(23, 59, 59, 999);
+        query.createdAt.$lte = toDate;
+      }
+    }
+    if (Object.keys(query.createdAt).length === 0) delete query.createdAt;
+  }
+  if (search) {
+    const orClauses = [
+      { listingTitle: { $regex: escapeRegex(search), $options: "i" } },
+    ];
+    if (isValidObjectId(search)) {
+      orClauses.push({ _id: toObjectId(search) });
+    }
+    const matchingUsers = await users
+      .find(
+        {
+          $or: [
+            { name: { $regex: escapeRegex(search), $options: "i" } },
+            { email: { $regex: escapeRegex(search), $options: "i" } },
+          ],
+        },
+        { projection: { _id: 1 } },
+      )
+      .toArray();
+    if (matchingUsers.length > 0) {
+      orClauses.push({
+        customerId: { $in: matchingUsers.map((u) => String(u._id)) },
+      });
+    }
+    query.$or = orClauses;
+  }
+
   const docs = await orders.find(query).sort({ createdAt: -1 }).toArray();
   return hydrateOrders(docs);
 }

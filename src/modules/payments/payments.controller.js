@@ -1,20 +1,35 @@
 import { asyncHandler } from "../../middleware/error.middleware.js";
 import { sendSuccess } from "../../utils/response.js";
 import {
-  confirmStripePayment,
+  createStripeCheckoutSession,
+  getPaymentStatusForOrder,
   listAllPayments,
   listMyPayments,
+  verifyStripePayment,
 } from "./payments.service.js";
 
+export const postCreateCheckoutSession = asyncHandler(async (req, res) => {
+  const origin = req.headers.origin || "";
+  const data = await createStripeCheckoutSession(req.user, req.body, origin);
+  sendSuccess(res, data, 200);
+});
+
 export const postConfirmPayment = asyncHandler(async (req, res) => {
-  const data = await confirmStripePayment(req.user, {
+  const data = await verifyStripePayment(req.user, {
     orderId: req.body?.orderId,
     sessionId: req.body?.sessionId,
   });
   sendSuccess(res, {
-    message: data.alreadyPaid ? "Payment already confirmed." : "Payment confirmed.",
+    message:
+      data.message ||
+      (data.alreadyPaid ? "Payment already confirmed." : data.verified ? "Payment confirmed." : "Payment not completed yet."),
     ...data,
   });
+});
+
+export const getPaymentStatus = asyncHandler(async (req, res) => {
+  const data = await getPaymentStatusForOrder(req.user, req.params.orderId);
+  sendSuccess(res, data);
 });
 
 export const getAdminPayments = asyncHandler(async (_req, res) => {
