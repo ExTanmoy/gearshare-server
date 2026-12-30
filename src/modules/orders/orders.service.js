@@ -17,6 +17,19 @@ const ALLOWED_OWNER_TRANSITIONS = Object.freeze({
   refunded: [],
 });
 
+function buildStatusUpdates(existingOrder, status, now) {
+  const updates = { status, updatedAt: now };
+  if (status === "shipped") {
+    updates.shippedAt = now;
+  }
+  if (status === "delivered") {
+    updates.deliveredAt = now;
+    // Keep timeline dates ordered/complete even for legacy orders missing shippedAt.
+    if (!existingOrder?.shippedAt) updates.shippedAt = now;
+  }
+  return updates;
+}
+
 async function hydrateOrders(docs) {
   if (!docs.length) return [];
   const { listings, users, reviews } = getCollections();
@@ -299,13 +312,18 @@ export async function markOrderDeliveredByBuyer(user, orderId) {
     throw new ApiError(403, "You can only confirm delivery for your own order.");
   }
 
+  const now = new Date();
+  const updates = buildStatusUpdates(order, "delivered", now);
   const updated = await orders.findOneAndUpdate(
-    { _id: order._id, customerId: user.id, status: { $in: ["shipped", "confirmed"] } },
-    { $set: { status: "delivered", deliveredAt: new Date(), updatedAt: new Date() } },
+    { _id: order._id, customerId: user.id, status: "shipped" },
+    { $set: updates },
     { returnDocument: "after" },
   );
   if (!updated) {
-    throw new ApiError(409, "Order must be confirmed or shipped before marking delivered.");
+    throw new ApiError(
+      409,
+      "Order must be shipped by the owner before delivery can be confirmed.",
+    );
   }
 
   await createNotification({
@@ -344,9 +362,7 @@ export async function updateOrderStatusByOwner(user, orderId, status) {
   }
 
   const now = new Date();
-  const updates = { status, updatedAt: now };
-  if (status === "shipped") updates.shippedAt = now;
-  if (status === "delivered") updates.deliveredAt = now;
+  const updates = buildStatusUpdates(order, status, now);
 
   const updated = await orders.findOneAndUpdate(
     { _id: order._id, ownerId: user.id, status: order.status },
@@ -373,27 +389,31 @@ export async function updateOrderStatusByAdmin(orderId, { status, paymentStatus 
   if (!isValidObjectId(orderId)) {
     throw new ApiError(400, "Invalid order id.");
   }
+  if (status !== undefined && !ORDER_STATUSES.includes(status)) {
+    throw new ApiError(400, "Invalid order status.");
+  }
+  if (
+    paymentStatus !== undefined &&
+    !["unpaid", "paid", "failed", "refunded"].includes(paymentStatus)
+  ) {
+    throw new ApiError(400, "Invalid payment status.");
+  }
 
   const now = new Date();
-  const updates = { updatedAt: now };
-  if (status !== undefined) {
-    if (!ORDER_STATUSES.includes(status)) {
-      throw new ApiError(400, "Invalid order status.");
-    }
-    updates.status = status;
-    if (status === "shipped") updates.shippedAt = now;
-    if (status === "delivered") updates.deliveredAt = now;
-  }
-  if (paymentStatus !== undefined) {
-    if (!["unpaid", "paid", "failed", "refunded"].includes(paymentStatus)) {
-      throw new ApiError(400, "Invalid payment status.");
-    }
-    updates.paymentStatus = paymentStatus;
-  }
-
   const { orders, payments } = getCollections();
   const updated = await withTransaction(async (session) => {
     const opts = session ? { session } : {};
+    const existing = await orders.findOne({ _id: toObjectId(orderId) }, opts);
+    if (!existing) throw new ApiError(404, "Order not found.");
+
+    const updates = { updatedAt: now };
+    if (status !== undefined) {
+      Object.assign(updates, buildStatusUpdates(existing, status, now));
+    }
+    if (paymentStatus !== undefined) {
+      updates.paymentStatus = paymentStatus;
+    }
+
     const doc = await orders.findOneAndUpdate(
       { _id: toObjectId(orderId) },
       { $set: updates },
